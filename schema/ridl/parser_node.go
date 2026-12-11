@@ -269,6 +269,7 @@ type StructNode struct {
 
 	name    *TokenNode
 	fields  []*DefinitionNode
+	meta    []*DefinitionNode // fork: struct-level meta, see fork_parser.go
 	comment string
 	line    int
 }

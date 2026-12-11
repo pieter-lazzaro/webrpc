@@ -36,6 +36,8 @@ type Parser struct {
 	// which must match the root's.
 	headers          []importedHeader
 	pathCaseDeclared bool
+
+	fork *forkState // fork: state shared with import parsers, see fork_enums.go
 }
 
 type importedHeader struct {
@@ -59,6 +61,7 @@ func NewParser(fsys fs.FS, root, path string) *Parser {
 		root:    root,
 		imports: graph.New(path),
 		cache:   make(map[string]*schema.WebRPCSchema),
+		fork:    newForkState(),
 	}
 }
 
@@ -72,6 +75,7 @@ func (p *Parser) Parse() (*schema.WebRPCSchema, error) {
 		p.warnings = nil
 		p.headers = nil
 		p.pathCaseDeclared = false
+		p.fork = newForkState()
 	}
 
 	s, err := p.parse()
@@ -136,6 +140,7 @@ func (p *Parser) importParser(filename string) (*Parser, error) {
 	m := NewParser(p.fsys, p.root, filename)
 	m.imports = p.imports
 	m.cache = p.cache
+	m.fork = p.fork
 	m.parent = p
 	return m, nil
 }
@@ -272,6 +277,12 @@ func (p *Parser) parse() (*schema.WebRPCSchema, error) {
 		if imported := p.cache[importPath]; imported != nil {
 			for i := range imported.Types {
 				if !slices.Contains(s.Types, imported.Types[i]) && isImportAllowed(imported.Types[i].Name, members) {
+					// fork: an enum declared in several files becomes one type.
+					if merged, err := p.mergeImportedEnum(s, imported.Types[i]); err != nil {
+						return nil, err
+					} else if merged {
+						continue
+					}
 					s.Types = append(s.Types, imported.Types[i])
 				}
 			}
@@ -281,7 +292,8 @@ func (p *Parser) parse() (*schema.WebRPCSchema, error) {
 				}
 			}
 			for i := range imported.Services {
-				if isImportAllowed(imported.Services[i].Name, members) {
+				// fork: skip a service already imported through another file.
+				if !slices.Contains(s.Services, imported.Services[i]) && isImportAllowed(imported.Services[i].Name, members) {
 					s.Services = append(s.Services, imported.Services[i])
 				}
 			}
@@ -299,6 +311,9 @@ func (p *Parser) parse() (*schema.WebRPCSchema, error) {
 
 	// pushing enums (1st pass)
 	for _, line := range q.root.Enums() {
+		if declaredEnum(s, line.Name().String()) != nil {
+			continue // fork: values are added to the earlier declaration
+		}
 		s.Types = append(s.Types, &schema.Type{
 			Kind:   schemaTypeKindEnum,
 			Name:   line.Name().String(),
@@ -351,47 +366,9 @@ func (p *Parser) parse() (*schema.WebRPCSchema, error) {
 
 	// enum fields
 	for _, line := range q.root.Enums() {
-		name := line.Name().String()
-		enumDef := s.GetTypeByName(name)
-
-		if enumDef == nil {
-			return nil, fmt.Errorf("unexpected error, could not find definition for: %v", name)
-		}
-
-		var enumType schema.VarType
-		err := schema.ParseVarTypeExpr(s, line.TypeName().String(), &enumType)
-		if err != nil {
-			return nil, fmt.Errorf("enum %q: %w", name, err)
-		}
-		enumDef.Type = &enumType
-
-		for i, def := range line.Values() {
-			key, val := def.Left().String(), def.Right().String()
-			if val == "" {
-				if enumType.String() == "string" {
-					// For string enums without an explicit value, use the
-					// field name as the value.
-					val = key
-				} else {
-					val = strconv.Itoa(i)
-				}
-			}
-
-			elems := &schema.TypeField{
-				Name: key,
-				TypeExtra: schema.TypeExtra{
-					Value: val,
-				},
-				Comments: parseComment(def.Comment()),
-			}
-			for _, meta := range def.Meta() {
-				key, val := meta.Left().String(), meta.Right().String()
-				elems.Meta = append(elems.Meta, schema.TypeFieldMeta{
-					key: val,
-				})
-			}
-
-			enumDef.Fields = append(enumDef.Fields, elems)
+		// fork: see fork_enums.go for declarations across several files.
+		if err := p.addEnumDeclaration(s, line); err != nil {
+			return nil, err
 		}
 	}
 
@@ -448,6 +425,7 @@ func (p *Parser) parse() (*schema.WebRPCSchema, error) {
 			}
 			structDef.Fields = append(structDef.Fields, field)
 		}
+		structDef.Meta = append(structDef.Meta, structMeta(line)...) // fork: struct-level meta
 	}
 
 	// Services

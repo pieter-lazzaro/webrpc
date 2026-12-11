@@ -164,7 +164,7 @@ func (t *Type) Parse(schema *WebRPCSchema) error {
 		// ensure enum fields have value key set
 		jsonValueList := map[string]string{}
 		for _, field := range t.Fields {
-			if field.Value == "" {
+			if field.Value == "" && !isStringEnum { // fork: "" is a valid string enum value
 				return fmt.Errorf("schema error: enum '%s' with field '%s' is missing value", t.Name, field.Name)
 			}
 			if field.Type != nil {

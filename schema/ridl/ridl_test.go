@@ -389,6 +389,7 @@ func TestRIDLImportsCycle(t *testing.T) {
 }
 
 func TestRIDLDuplicateEnumSameFile(t *testing.T) {
+	t.Skip("fork: repeated enum declarations merge, see fork_features_test.go")
 	fsys := fstest.MapFS{
 		"schema/a.ridl": {Data: []byte(`
 			webrpc = v1
@@ -426,6 +427,7 @@ func TestRIDLDuplicateEnumSameFile(t *testing.T) {
 }
 
 func TestRIDLDuplicateEnumDifferenFiles(t *testing.T) {
+	t.Skip("fork: repeated enum declarations merge, see fork_features_test.go")
 	fsys := fstest.MapFS{
 		"schema/a.ridl": {Data: []byte(`
 			webrpc = v1

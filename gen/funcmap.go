@@ -34,6 +34,7 @@ func templateFuncMap(opts map[string]interface{}) map[string]interface{} {
 		"mapKeyType":    mapKeyType,   // v0.7.0
 		"mapValueType":  mapValueType, // v0.7.0
 		"listElemType":  listElemType, // v0.7.0
+		"typeName":      toString,     // fork: type expression as a string
 		"isString": func(v interface{}) bool { // v0.30.0
 			_, ok := v.(string)
 			return ok

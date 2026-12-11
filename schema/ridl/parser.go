@@ -204,10 +204,10 @@ func (p *parser) peek() *token {
 }
 
 func (p *parser) expectStringValue() (*token, error) {
-	tok := p.cursor()
+	start := p.cursor()
 	p.next()
 
-	if tok.tt != tokenQuote {
+	if start.tt != tokenQuote {
 		return nil, errors.New("strings must start with a quote")
 	}
 
@@ -236,6 +236,9 @@ loop:
 
 		case tokenQuote:
 			// end of string
+			if len(tokens) == 0 {
+				return emptyStringValue(start), nil // fork: allow ""
+			}
 			break loop
 		}
 

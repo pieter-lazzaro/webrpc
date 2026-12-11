@@ -137,7 +137,7 @@ func parserStateStruct(p *parser) parserState {
 		return p.stateError(errUnexpectedToken)
 	}
 
-	return parserStateStructField(&StructNode{
+	return parserStateStructMeta(&StructNode{
 		name:    newTokenNode(matches[2]),
 		fields:  []*DefinitionNode{},
 		comment: parseComments(p.comments, matches[0].line),
