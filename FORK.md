@@ -17,7 +17,10 @@ upstream files, so syncing with upstream conflicts as little as possible.
 
 Rules for enums declared more than once: every declaration must use the same
 type, a value declared twice must have the same value, and integer enums must
-give every value explicitly.
+give every value explicitly. Errors name the files involved, relative to the
+root schema's folder, e.g. `value Stock is "stock" in stock.ridl but "stk" in
+batches.ridl`. File paths are tracked only while parsing and never reach the
+schema JSON, so the schema hash does not depend on where the files live.
 
 Tests: `schema/ridl/fork_features_test.go` and `gen/fork_funcmap_test.go`.
 Two upstream tests that expect repeated enum declarations to fail are skipped

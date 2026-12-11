@@ -2,6 +2,8 @@ package ridl
 
 import (
 	"fmt"
+	"path"
+	"path/filepath"
 	"strconv"
 
 	"github.com/webrpc/webrpc/schema"
@@ -24,15 +26,40 @@ import (
 // declared twice must have the same value both times. Declarations must agree
 // on the enum's type, and an integer enum declared more than once must give
 // every value explicitly, as implicit values depend on declaration order.
+// Errors name the files involved, relative to the root schema's folder.
 
 // forkState is shared by a root parser and all of its import parsers.
 type forkState struct {
+	// rootDir is the folder of the root schema file.
+	rootDir string
 	// implicitInt marks integer enums with at least one implicit value.
 	implicitInt map[*schema.Type]bool
+	// enumFile is the file that first declared each enum.
+	enumFile map[*schema.Type]string
+	// fieldFile is the file that declared each enum value.
+	fieldFile map[*schema.TypeField]string
 }
 
-func newForkState() *forkState {
-	return &forkState{implicitInt: map[*schema.Type]bool{}}
+func newForkState(rootPath string) *forkState {
+	return &forkState{
+		rootDir:     path.Dir(rootPath),
+		implicitInt: map[*schema.Type]bool{},
+		enumFile:    map[*schema.Type]string{},
+		fieldFile:   map[*schema.TypeField]string{},
+	}
+}
+
+// displayPath names file relative to the root schema's folder, e.g.
+// stock.ridl or ../common/enums.ridl. Files are fs.FS paths.
+func (f *forkState) displayPath(file string) string {
+	if file == "" {
+		return "another file"
+	}
+	rel, err := filepath.Rel(filepath.FromSlash(f.rootDir), filepath.FromSlash(file))
+	if err != nil {
+		return file
+	}
+	return filepath.ToSlash(rel)
 }
 
 // declaredEnum returns the enum called name that an earlier declaration (in
@@ -62,10 +89,11 @@ func (p *Parser) addEnumDeclaration(s *schema.WebRPCSchema, line *EnumNode) erro
 
 	redeclared := enumDef.Type != nil
 	if redeclared && enumDef.Type.String() != enumType.String() {
-		return fmt.Errorf("enum %q: declared as %s in %s, but as %s elsewhere", name, enumType.String(), p.path, enumDef.Type.String())
+		return p.fork.typeMismatchError(name, enumDef.Type.String(), p.fork.enumFile[enumDef], enumType.String(), p.path)
 	}
 	if !redeclared {
 		enumDef.Type = &enumType
+		p.fork.enumFile[enumDef] = p.path
 	}
 	isString := enumType.String() == "string"
 
@@ -100,13 +128,13 @@ func (p *Parser) addEnumDeclaration(s *schema.WebRPCSchema, line *EnumNode) erro
 			})
 		}
 
-		if err := addEnumField(enumDef, field); err != nil {
+		if err := p.fork.addEnumField(enumDef, field, p.path); err != nil {
 			return err
 		}
 	}
 
 	if !isString && redeclared && (implicit || p.fork.implicitInt[enumDef]) {
-		return explicitValuesError(name)
+		return p.fork.explicitValuesError(name, p.fork.enumFile[enumDef], p.path)
 	}
 	if implicit {
 		p.fork.implicitInt[enumDef] = true
@@ -126,37 +154,51 @@ func (p *Parser) mergeImportedEnum(s *schema.WebRPCSchema, imported *schema.Type
 		return false, nil
 	}
 
+	existingFile, importedFile := p.fork.enumFile[existing], p.fork.enumFile[imported]
 	if existing.Type.String() != imported.Type.String() {
-		return false, fmt.Errorf("enum %q: declared as %s and as %s", imported.Name, existing.Type.String(), imported.Type.String())
+		return false, p.fork.typeMismatchError(imported.Name, existing.Type.String(), existingFile, imported.Type.String(), importedFile)
 	}
 	if existing.Type.String() != "string" && (p.fork.implicitInt[existing] || p.fork.implicitInt[imported]) {
-		return false, explicitValuesError(imported.Name)
+		return false, p.fork.explicitValuesError(imported.Name, existingFile, importedFile)
 	}
 
 	for _, field := range imported.Fields {
-		if err := addEnumField(existing, field); err != nil {
+		if err := p.fork.addEnumField(existing, field, p.fork.fieldFile[field]); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
 }
 
-// addEnumField appends field to enumDef, skipping a value that another
-// declaration already gave with the same value.
-func addEnumField(enumDef *schema.Type, field *schema.TypeField) error {
-	for _, f := range enumDef.Fields {
-		if f.Name != field.Name {
+// addEnumField appends field, declared in file, to enumDef, skipping a value
+// that another declaration already gave with the same value.
+func (f *forkState) addEnumField(enumDef *schema.Type, field *schema.TypeField, file string) error {
+	for _, existing := range enumDef.Fields {
+		if existing.Name != field.Name {
 			continue
 		}
-		if f.Value != field.Value {
-			return fmt.Errorf("enum %q: value %s is declared as %q and as %q", enumDef.Name, field.Name, f.Value, field.Value)
+		if existing.Value != field.Value {
+			return fmt.Errorf("enum %q: value %s is %q in %s but %q in %s",
+				enumDef.Name, field.Name,
+				existing.Value, f.displayPath(f.fieldFile[existing]),
+				field.Value, f.displayPath(file))
 		}
 		return nil
 	}
 	enumDef.Fields = append(enumDef.Fields, field)
+	f.fieldFile[field] = file
 	return nil
 }
 
-func explicitValuesError(name string) error {
-	return fmt.Errorf("enum %q is declared more than once, so all of its values must be explicit (- Name = 1)", name)
+func (f *forkState) typeMismatchError(name, firstType, firstFile, otherType, otherFile string) error {
+	return fmt.Errorf("enum %q is %s in %s but %s in %s",
+		name, firstType, f.displayPath(firstFile), otherType, f.displayPath(otherFile))
+}
+
+func (f *forkState) explicitValuesError(name, firstFile, otherFile string) error {
+	where := fmt.Sprintf("declared in %s and %s", f.displayPath(firstFile), f.displayPath(otherFile))
+	if firstFile == otherFile {
+		where = fmt.Sprintf("declared more than once in %s", f.displayPath(firstFile))
+	}
+	return fmt.Errorf("enum %q is %s, so all of its values must be explicit (- Name = 1)", name, where)
 }

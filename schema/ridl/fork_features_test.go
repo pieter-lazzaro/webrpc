@@ -184,8 +184,11 @@ enum Kind: string
 }
 
 func TestRIDLEnumDeclaredAcrossFilesConflicts(t *testing.T) {
-	tests := map[string]string{
-		"conflicting value": `
+	tests := map[string]struct {
+		src     string
+		wantErr string
+	}{
+		"conflicting value": {`
 webrpc = v1
 version = v0.1.0
 name = bad
@@ -195,8 +198,8 @@ import
 
 enum DocType: string
   - Undefined = "undefined"
-`,
-		"different type": `
+`, `enum "DocType": value Undefined is "" in shared.ridl but "undefined" in bad.ridl`},
+		"different type": {`
 webrpc = v1
 version = v0.1.0
 name = bad
@@ -206,18 +209,70 @@ import
 
 enum DocType: uint32
   - Other = 1
-`,
+`, `enum "DocType" is string in shared.ridl but uint32 in bad.ridl`},
 	}
 
-	for name, src := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			fsys := multiFileEnumFS(map[string]string{"proto/bad.ridl": src})
+			fsys := multiFileEnumFS(map[string]string{"proto/bad.ridl": tc.src})
 			fsys["proto/main.ridl"].Data = append(fsys["proto/main.ridl"].Data, []byte("\nimport\n  - bad.ridl\n")...)
 			_, err := NewParser(fsys, "/", "proto/main.ridl").Parse()
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "DocType")
+			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+func TestRIDLEnumMergedImportConflicts(t *testing.T) {
+	// a.ridl and b.ridl declare Kind without importing each other, so the
+	// conflict is found when main.ridl imports both.
+	tests := map[string]struct {
+		a, b    string
+		wantErr string
+	}{
+		"conflicting value": {
+			"enum Kind: string\n  - A = \"a\"\n",
+			"enum Kind: string\n  - A = \"x\"\n",
+			`enum "Kind": value A is "a" in a.ridl but "x" in b.ridl`,
+		},
+		"different type": {
+			"enum Kind: string\n  - A = \"a\"\n",
+			"enum Kind: uint32\n  - B = 1\n",
+			`enum "Kind" is string in a.ridl but uint32 in b.ridl`,
+		},
+		"implicit int values": {
+			"enum Kind: uint32\n  - A\n",
+			"enum Kind: uint32\n  - B = 1\n",
+			`enum "Kind" is declared in a.ridl and b.ridl, so all of its values must be explicit`,
+		},
+	}
+
+	header := "webrpc = v1\nversion = v0.1.0\nname = x\n\n"
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			fsys := fstest.MapFS{
+				"schema/main.ridl": {Data: []byte(header + "import\n  - a.ridl\n  - b.ridl\n")},
+				"schema/a.ridl":    {Data: []byte(header + tc.a)},
+				"schema/b.ridl":    {Data: []byte(header + tc.b)},
+			}
+			_, err := NewParser(fsys, "/", "schema/main.ridl").Parse()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func TestRIDLEnumConflictNamesFilesInSubfolders(t *testing.T) {
+	// Files outside the root schema's folder are named relative to it.
+	header := "webrpc = v1\nversion = v0.1.0\nname = x\n\n"
+	fsys := fstest.MapFS{
+		"api/main.ridl":         {Data: []byte(header + "import\n  - ../common/enums.ridl\n  - domain/stock.ridl\n")},
+		"common/enums.ridl":     {Data: []byte(header + "enum DocType: string\n  - Stock = \"stock\"\n")},
+		"api/domain/stock.ridl": {Data: []byte(header + "import\n  - ../../common/enums.ridl\n\nenum DocType: string\n  - Stock = \"stk\"\n")},
+	}
+	_, err := NewParser(fsys, "/", "api/main.ridl").Parse()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `value Stock is "stock" in ../common/enums.ridl but "stk" in domain/stock.ridl`)
 }
 
 func TestRIDLEnumDeclaredAcrossFilesImplicitIntValues(t *testing.T) {
@@ -247,7 +302,7 @@ enum Kind: uint32
 
 	_, err := NewParser(fsys, "/", "main.ridl").Parse()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "explicit")
+	assert.Contains(t, err.Error(), `enum "Kind" is declared in a.ridl and main.ridl, so all of its values must be explicit`)
 }
 
 func TestRIDLEnumDeclaredAcrossFilesExplicitIntValues(t *testing.T) {

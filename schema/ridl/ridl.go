@@ -61,7 +61,7 @@ func NewParser(fsys fs.FS, root, path string) *Parser {
 		root:    root,
 		imports: graph.New(path),
 		cache:   make(map[string]*schema.WebRPCSchema),
-		fork:    newForkState(),
+		fork:    newForkState(path),
 	}
 }
 
@@ -75,7 +75,7 @@ func (p *Parser) Parse() (*schema.WebRPCSchema, error) {
 		p.warnings = nil
 		p.headers = nil
 		p.pathCaseDeclared = false
-		p.fork = newForkState()
+		p.fork = newForkState(p.path)
 	}
 
 	s, err := p.parse()
